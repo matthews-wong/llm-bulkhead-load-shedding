@@ -3,7 +3,7 @@ import time
 import unittest
 
 from llmbulkhead import Bulkhead, Rejected
-from llmbulkhead.bulkhead import REASON_QUEUE_FULL, REASON_SHED, REASON_TIMEOUT
+from llmbulkhead.bulkhead import REASON_QUEUE_FULL, REASON_SHED, REASON_TENANT_QUEUE_FULL, REASON_TIMEOUT
 
 
 def in_thread(fn):
@@ -106,6 +106,28 @@ class BulkheadTest(unittest.TestCase):
         b.acquire("a", 1, 0.1)
         b.release("a")
         b.acquire("a", 1, 0.1)
+
+    def test_tenant_queue_quota_rejects_burst_but_keeps_room_for_others(self):
+        b = Bulkhead(1, 4, 1, tenant_queue_limit=1)
+        b.acquire("noisy", 1, 0.1)
+        t, out = in_thread(lambda: b.acquire("noisy", 1, 1.0))
+        self.assertTrue(wait_until(lambda: len(b._waiters) == 1))
+        with self.assertRaises(Rejected) as ctx:
+            b.acquire("noisy", 1, 0.1)
+        self.assertEqual(ctx.exception.reason, REASON_TENANT_QUEUE_FULL)
+        self.assertEqual(len(b._waiters), 1)  # older waiter was not evicted
+        t2, out2 = in_thread(lambda: b.acquire("quiet", 1, 1.0))
+        self.assertTrue(wait_until(lambda: len(b._waiters) == 2))
+        b.release("noisy")
+        t.join(timeout=2)
+        b.release("noisy")
+        t2.join(timeout=2)
+        self.assertNotIn("rejected", out)
+        self.assertNotIn("rejected", out2)
+
+    def test_rejects_negative_tenant_queue_limit(self):
+        with self.assertRaisesRegex(ValueError, "tenant_queue_limit=-1"):
+            Bulkhead(1, 1, 1, tenant_queue_limit=-1)
 
 
 if __name__ == "__main__":
