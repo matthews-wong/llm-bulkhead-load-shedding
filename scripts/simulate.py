@@ -19,12 +19,15 @@ MAX_QUEUE = 8
 BATCH_PRIORITY = 5
 INTERACTIVE_PRIORITY = 0
 TENANT_LIMIT = 3
+TENANT_QUEUE_LIMIT = 3
 
 
-def run(tenant_limit: int, quiet_priority: int) -> tuple[int, int, float]:
+def run(
+    tenant_limit: int, quiet_priority: int, tenant_queue_limit: int | None = None
+) -> tuple[int, int, float]:
     gateway = Gateway(
         FakeProvider(DELAY_S),
-        Bulkhead(MAX_CONCURRENT, MAX_QUEUE, tenant_limit),
+        Bulkhead(MAX_CONCURRENT, MAX_QUEUE, tenant_limit, tenant_queue_limit),
         WAIT_TIMEOUT_S,
     )
     quiet_ok = [0]
@@ -65,9 +68,10 @@ if __name__ == "__main__":
         ("same priority", MAX_CONCURRENT, BATCH_PRIORITY),
         (f"tenant limit {TENANT_LIMIT}", TENANT_LIMIT, BATCH_PRIORITY),
         ("ui priority", MAX_CONCURRENT, INTERACTIVE_PRIORITY),
+        (f"queue quota {TENANT_QUEUE_LIMIT}", MAX_CONCURRENT, BATCH_PRIORITY, TENANT_QUEUE_LIMIT),
     )
-    for label, limit, priority in configs:
-        quiet, noisy, elapsed = run(limit, priority)
+    for label, limit, priority, *quota in configs:
+        quiet, noisy, elapsed = run(limit, priority, *quota)
         print(
             f"{label:16} interactive ok {quiet}/{QUIET_REQUESTS}  "
             f"batch ok {noisy}/{NOISY_REQUESTS}  {elapsed:.2f}s"
