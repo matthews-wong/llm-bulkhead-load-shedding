@@ -8,6 +8,7 @@ from typing import Optional
 REASON_QUEUE_FULL = "queue_full"
 REASON_SHED = "shed_by_higher_priority"
 REASON_TIMEOUT = "wait_timeout"
+REASON_TENANT_QUEUE_FULL = "tenant_queue_full"
 
 
 class Rejected(Exception):
@@ -30,6 +31,7 @@ class Bulkhead:
     max_concurrent: int
     max_queue: int
     tenant_limit: int
+    tenant_queue_limit: Optional[int] = None  # None: tenants share the whole queue
     _in_flight: int = 0
     _per_tenant: dict = field(default_factory=dict)
     _waiters: list = field(default_factory=list)
@@ -42,6 +44,8 @@ class Bulkhead:
                 f"invalid limits: max_concurrent={self.max_concurrent}, "
                 f"tenant_limit={self.tenant_limit}, max_queue={self.max_queue}"
             )
+        if self.tenant_queue_limit is not None and self.tenant_queue_limit < 0:
+            raise ValueError(f"invalid tenant_queue_limit={self.tenant_queue_limit}")
 
     def acquire(self, tenant: str, priority: int, timeout_s: float) -> None:
         deadline = time.monotonic() + timeout_s
@@ -51,6 +55,8 @@ class Bulkhead:
             self._waiters.append(waiter)
             self._dispatch()
             if not waiter.granted:
+                self._enforce_tenant_quota(waiter)
+            if not waiter.granted and waiter.rejected_reason is None:
                 self._shed_overflow()
             while not waiter.granted and waiter.rejected_reason is None:
                 remaining = deadline - time.monotonic()
@@ -90,3 +96,13 @@ class Bulkhead:
             newest = max(self._waiters + [worst], key=lambda w: w.key[1])
             worst.rejected_reason = REASON_QUEUE_FULL if worst is newest else REASON_SHED
         self._cond.notify_all()
+
+    def _enforce_tenant_quota(self, waiter: _Waiter) -> None:
+        if self.tenant_queue_limit is None:
+            return
+        queued = sum(1 for w in self._waiters if w.tenant == waiter.tenant)
+        if queued > self.tenant_queue_limit:
+            # Reject the newcomer so a burst never evicts the tenant's older waiters
+            # or other tenants' queue slots.
+            self._waiters.remove(waiter)
+            waiter.rejected_reason = REASON_TENANT_QUEUE_FULL
