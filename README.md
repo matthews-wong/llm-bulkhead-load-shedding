@@ -34,6 +34,7 @@ Swap `FakeProvider` for anything with `complete(request) -> Response`.
 
 - Lower `priority` numbers run first; ties run in arrival order.
 - A tenant at `tenant_limit` waits without blocking other tenants.
+- `tenant_queue_limit` (optional) caps how many requests one tenant may have queued; the newest one is rejected with `tenant_queue_full`, so a burst cannot take the shared queue.
 - When the queue is over `max_queue`, the lowest-priority, newest waiter is
   rejected. An equal-priority newcomer is rejected rather than older waiters.
 - The slot is released when the provider raises.
